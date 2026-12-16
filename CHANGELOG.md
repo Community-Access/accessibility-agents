@@ -76,6 +76,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`run_playwright_contrast_scan` scored text on a transparent background
+  as 1:1.** It read `rgba(0, 0, 0, 0)` as black, so black text on a page
+  whose colour comes from a parent failed at 1:1, and light text on such a
+  page could pass when it should not
+  ([#308](https://github.com/Community-Access/accessibility-agents/issues/308)).
+  The scan now reads through transparent and partly transparent layers to
+  the nearest opaque ancestor, or the white page, and lists text over a
+  background image or gradient in `notes` to check by hand instead of
+  scoring it.
 - **A fix that quoted markup could render as a control in the report.** A
   finding such as "Use a `<button type="submit">` inside a form" reached the
   Markdown report as raw HTML, so a viewer drew a real button or dropped the

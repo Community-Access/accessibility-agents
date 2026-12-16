@@ -877,6 +877,47 @@ describe("playwrightFailure", async () => {
   });
 });
 
+describe("contrast scan background", async () => {
+  const { effectiveBackground, contrastRatio, parseCssColor } = await import("./tools/playwright-tools.js");
+  const CLEAR = { color: "rgba(0, 0, 0, 0)", image: "none" };
+  const solid = (color) => ({ color, image: "none" });
+  const round = (c) => [c.r, c.g, c.b].map(Math.round);
+  // Layers are innermost first: the text's own element, then each ancestor.
+  const cases = [
+    ["uses an opaque background as it is", [solid("rgb(10, 20, 30)"), solid("rgb(255, 0, 0)")], [10, 20, 30]],
+    ["reads through a transparent element to a dark parent", [CLEAR, solid("rgb(17, 17, 17)")], [17, 17, 17]],
+    ["reads through several transparent ancestors", [CLEAR, CLEAR, CLEAR, solid("rgb(0, 0, 128)")], [0, 0, 128]],
+    ["falls back to the white page when nothing is opaque", [CLEAR, CLEAR], [255, 255, 255]],
+    ["paints a partly transparent layer over the opaque one below", [solid("rgba(0, 0, 0, 0.2)"), CLEAR, solid("rgb(255, 255, 255)")], [204, 204, 204]],
+    ["reads the slash alpha syntax", [solid("rgb(0 0 0 / 50%)"), solid("rgb(255, 255, 255)")], [128, 128, 128]],
+  ];
+  for (const [name, layers, rgb] of cases) {
+    it(name, () => {
+      assert.deepEqual(round(effectiveBackground(layers).color), rgb);
+    });
+  }
+
+  const unverifiedCases = [
+    ["a gradient parent", [CLEAR, { color: "rgba(0, 0, 0, 0)", image: "linear-gradient(rgb(0, 0, 0), rgb(34, 34, 34))" }]],
+    ["an image on the element itself", [{ color: "rgb(255, 255, 255)", image: 'url("hero.png")' }]],
+    ["a colour form the scan cannot read", [solid("oklch(0.5 0.1 200)")]],
+  ];
+  for (const [name, layers] of unverifiedCases) {
+    it(`reports ${name} as unverified, not as a colour`, () => {
+      assert.ok(effectiveBackground(layers).unverified);
+    });
+  }
+
+  it("ignores a gradient below an opaque layer", () => {
+    assert.deepEqual(round(effectiveBackground([solid("rgb(1, 2, 3)"), { color: "rgb(0, 0, 0)", image: "linear-gradient(red, blue)" }]).color), [1, 2, 3]);
+  });
+
+  it("no longer scores black text on a transparent page as 1:1", () => {
+    const bg = effectiveBackground([CLEAR, CLEAR]).color;
+    assert.equal(Math.round(contrastRatio(parseCssColor("rgb(0, 0, 0)"), bg)), 21);
+  });
+});
+
 describe("hosted tool set", () => {
   it("offers only tools that touch no file and fetch no address", async () => {
     const { HOSTED_TOOLS } = await import("./server-core.js");

@@ -53,6 +53,12 @@ Runs axe-core at multiple viewport widths. Measures rendered touch target sizes.
 
 Extracts computed foreground and background colors for text elements after full CSS cascade resolution. Computes actual contrast ratios using WCAG relative luminance formula.
 
+A transparent or partly transparent background is read through to the nearest
+opaque ancestor, or the white page when there is none, so text that takes its
+background from a parent is measured against that parent. Text over a
+background image or gradient is not scored; the result lists it in `notes` to
+check by hand.
+
 **Parameters:**
 
 - `url` (required) - Page URL
