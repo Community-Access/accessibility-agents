@@ -13,7 +13,7 @@
  */
 
 import { z } from "../lib/schema.js";
-import { errorResult, findingsResult, mapSeverity } from "../results.js";
+import { errorResult, findingsResult, mapSeverity, okResult } from "../results.js";
 import WCAG22 from "../../skills/a11y-core/schemas/wcag22-criteria.json" with { type: "json" };
 
 /**
@@ -219,8 +219,10 @@ export function registerPlaywrightTools(server) {
           await page.goto(safeUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
           const locator = root ? page.locator(root) : page;
           const snapshot = await locator.ariaSnapshot();
-          return findingsResult(`Accessibility Tree: ${safeUrl}\n\n${snapshot}`, [safeUrl], [], {
-            notes: ["Accessibility tree snapshot captured; the tree itself is in the text content."],
+          return okResult(`Accessibility Tree: ${safeUrl}\n\n${snapshot}`, {
+            scope: [safeUrl],
+            findings: [],
+            tree: snapshot,
           });
         } finally {
           await browser.close();

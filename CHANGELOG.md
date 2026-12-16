@@ -76,6 +76,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`run_playwright_a11y_tree` returned an empty structured result.** The
+  tree was only in the text content, so a client that shows
+  `structuredContent` saw an empty findings list and no tree. The tool's
+  output schema now has a `tree` field and the result carries the tree there
+  too; the text is unchanged. Two conformance tests check that the schema
+  declares the tree and that a real call returns it
+  ([#308](https://github.com/Community-Access/accessibility-agents/issues/308)).
 - **A fix that quoted markup could render as a control in the report.** A
   finding such as "Use a `<button type="submit">` inside a form" reached the
   Markdown report as raw HTML, so a viewer drew a real button or dropped the

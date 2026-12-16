@@ -64,6 +64,16 @@ export const FINDINGS_OUTPUT_SCHEMA = z.object({
     .describe("Anything a person must decide, and anything that could not be checked."),
 });
 
+/**
+ * The tree tool's output is the tree, not findings. Without this field a
+ * client that reads structuredContent sees an empty findings list and no tree
+ * (issue #308).
+ */
+const TREE_OUTPUT_SCHEMA = z.object({
+  ...FINDINGS_OUTPUT_SCHEMA.shape,
+  tree: z.string().describe("The accessibility tree as a Playwright ARIA snapshot."),
+});
+
 const MEASUREMENT_OUTPUT_SCHEMA = z.object({
   value: z.number().optional().describe("The measured value."),
   unit: z.string().optional().describe("What the value is measured in."),
@@ -148,7 +158,7 @@ export const TOOL_METADATA = {
 
   // ---- runtime scanners: they load a page, so the world is open ----
   run_axe_scan: T("Run an axe-core scan", READ_NETWORK, FINDINGS_OUTPUT_SCHEMA, 80000),
-  run_playwright_a11y_tree: T("Read the accessibility tree", READ_NETWORK, FINDINGS_OUTPUT_SCHEMA, 80000),
+  run_playwright_a11y_tree: T("Read the accessibility tree", READ_NETWORK, TREE_OUTPUT_SCHEMA, 80000),
   run_playwright_keyboard_scan: T("Scan keyboard traversal", READ_NETWORK, FINDINGS_OUTPUT_SCHEMA, 80000),
   run_playwright_contrast_scan: T("Scan rendered contrast", READ_NETWORK, FINDINGS_OUTPUT_SCHEMA, 80000),
   run_playwright_viewport_scan: T("Scan across viewports", READ_NETWORK, FINDINGS_OUTPUT_SCHEMA, 80000),
