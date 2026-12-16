@@ -17,6 +17,8 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
+import { existsSync } from "node:fs";
+import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -259,6 +261,41 @@ describe("MCP tool surface", () => {
           );
         }
       });
+    }
+  });
+
+  /**
+   * Issue #308. A structured result can pass the gate above and still drop
+   * the tool's output: the tree tool returned an empty findings list in
+   * structuredContent and the tree only in the text, so a client that shows
+   * the structured part saw nothing. These check for the tree itself.
+   */
+  test("the tree tool's output schema declares the tree", () => {
+    const tool = tools.find((t) => t.name === "run_playwright_a11y_tree");
+    assert.equal(
+      tool.outputSchema.properties?.tree?.type,
+      "string",
+      "a client that reads structuredContent has nowhere to find the tree",
+    );
+  });
+
+  test("the tree tool returns the tree in structuredContent", async (t) => {
+    const { chromium } = await import("playwright");
+    if (!existsSync(chromium.executablePath())) {
+      t.skip("Chromium is not installed; run npx playwright install chromium");
+      return;
+    }
+    const page = createServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<main><h1>Hello</h1><button>Go</button></main>");
+    });
+    await new Promise((resolve) => page.listen(0, "127.0.0.1", resolve));
+    try {
+      const url = `http://127.0.0.1:${page.address().port}/`;
+      const result = await client.callTool({ name: "run_playwright_a11y_tree", arguments: { url } });
+      assert.match(result.structuredContent?.tree ?? "", /heading "Hello"/);
+    } finally {
+      page.close();
     }
   });
 
