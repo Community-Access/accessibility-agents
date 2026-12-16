@@ -83,7 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   language, text or fonts and told the user to OCR a document that already
   had real text. The scanner, and the CI script
   `.github/scripts/pdf-a11y-scan.mjs`, now inflate object streams and content
-  streams before checking, with no new dependencies.
+  streams before checking, with no new dependencies. Both read the document
+  title only from the Info dictionary that the trailer points to, so a
+  bookmark's /Title no longer counts as the document title.
 - **A fix that quoted markup could render as a control in the report.** A
   finding such as "Use a `<button type="submit">` inside a form" reached the
   Markdown report as raw HTML, so a viewer drew a real button or dropped the

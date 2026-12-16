@@ -70,6 +70,50 @@ function pdfSearchText(buf) {
   return parts.join("\n");
 }
 
+// The document information dictionary: the object that the trailer's /Info
+// entry points to (the last trailer wins, as in an incremental update), read
+// from the file or from a compressed object stream. Only its /Title is the
+// document title; a /Title anywhere else may be a bookmark (outline item).
+function pdfInfoDictText(buf) {
+  const raw = buf.toString("latin1");
+  let ref = null;
+  const infoRe = /\/Info\s+(\d+)\s+(\d+)\s+R\b/g;
+  for (let m = infoRe.exec(raw); m !== null; m = infoRe.exec(raw)) ref = m;
+  if (ref === null) return "";
+  const num = Number(ref[1]);
+  const objRe = new RegExp(`(?:^|[^0-9])${num}\\s+${ref[2]}\\s+obj\\b([\\s\\S]*?)\\bendobj`, "g");
+  let found = null;
+  for (let m = objRe.exec(raw); m !== null; m = objRe.exec(raw)) found = m[1];
+  if (found !== null) return found;
+  const streamRe = />>\s*stream(?:\r\n|\n|\r)/g;
+  let m;
+  while ((m = streamRe.exec(raw)) !== null) {
+    const dataStart = m.index + m[0].length;
+    const end = raw.indexOf("endstream", dataStart);
+    if (end === -1) break;
+    streamRe.lastIndex = end;
+    const objStart = raw.lastIndexOf(" obj", m.index);
+    const dict = raw.slice(Math.max(objStart, m.index - 4096, 0), m.index + 2);
+    if (!/\/Type\s*\/ObjStm\b/.test(dict) || !/\/FlateDecode\b/.test(dict)) continue;
+    const first = Number((dict.match(/\/First\s+(\d+)/) || [])[1]);
+    const count = Number((dict.match(/\/N\s+(\d+)/) || [])[1]);
+    if (!Number.isInteger(first) || !Number.isInteger(count)) continue;
+    let data;
+    try {
+      data = inflateSync(buf.subarray(dataStart, end), { maxOutputLength: MAX_INFLATED_BYTES }).toString("latin1");
+    } catch {
+      continue;
+    }
+    const header = data.slice(0, first).trim().split(/\s+/).map(Number);
+    for (let i = 0; i < count && 2 * i + 1 < header.length; i++) {
+      if (header[2 * i] !== num) continue;
+      const stop = 2 * i + 3 < header.length ? first + header[2 * i + 3] : data.length;
+      found = data.slice(first + header[2 * i + 1], stop);
+    }
+  }
+  return found ?? "";
+}
+
 function parsePdfBasics(buf) {
   const text = pdfSearchText(buf);
   const info = {
@@ -86,9 +130,10 @@ function parsePdfBasics(buf) {
   if (/\/MarkInfo\s*<<[^>]{0,200}\/Marked\s+true/i.test(text)) info.isTagged = true;
   if (/\/StructTreeRoot\s/.test(text)) info.hasStructureTree = true;
   if (/\(.*?\)\s*Tj|<[0-9a-fA-F]+>\s*Tj|\[.*?\]\s*TJ/i.test(text)) info.hasText = true;
-  const titleMatch = text.match(/\/Title\s*\(([^)\\]*(?:\\.[^)\\]*)*)\)/);
+  const infoText = pdfInfoDictText(buf);
+  const titleMatch = infoText.match(/\/Title\s*\(([^)\\]*(?:\\.[^)\\]*)*)\)/);
   if (titleMatch && titleMatch[1].trim()) { info.hasTitle = true; info.title = titleMatch[1].replace(/\\(.)/g, '$1').trim(); }
-  const titleHex = text.match(/\/Title\s*<([0-9a-fA-F]+)>/);
+  const titleHex = infoText.match(/\/Title\s*<([0-9a-fA-F]+)>/);
   if (titleHex && titleHex[1].length > 0) info.hasTitle = true;
   const langMatch = text.match(/\/Lang\s*\(([^)]*)\)/);
   if (langMatch && langMatch[1].trim()) { info.hasLang = true; info.lang = langMatch[1].trim(); }

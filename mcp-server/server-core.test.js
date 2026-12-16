@@ -653,12 +653,19 @@ describe("scan_pdf_document tool", () => {
   // A tagged PDF laid out the way WeasyPrint and most current writers save
   // one: the catalog, page, structure tree, Info and font objects sit in a
   // compressed object stream, and the page content is compressed (issue #297).
-  function compressedTaggedPdf() {
+  // With `bookmark`, an outline item with that /Title comes first in the
+  // object stream; `infoTitle: null` leaves /Title out of the Info dictionary.
+  function compressedTaggedPdf({ infoTitle = "(Repro)", bookmark = null } = {}) {
+    const outlines = bookmark === null ? "" : " /Outlines 12 0 R";
     const objects = [
-      [1, "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R /Lang (en) >>"],
+      ...(bookmark === null ? [] : [
+        [13, `<< /Title (${bookmark}) /Parent 12 0 R >>`],
+        [12, "<< /Type /Outlines /First 13 0 R /Last 13 0 R /Count 1 >>"],
+      ]),
+      [1, `<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R /Lang (en)${outlines} >>`],
       [2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"],
       [3, "<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Resources << /Font << /F1 6 0 R >> >> /StructParents 0 >>"],
-      [4, "<< /Title (Repro) >>"],
+      [4, infoTitle === null ? "<< /Producer (Repro) >>" : `<< /Title ${infoTitle} >>`],
       [5, "<< /Type /StructTreeRoot /K [] >>"],
       [6, "<< /Type /Font /Subtype /TrueType /BaseFont /Repro /FontDescriptor 7 0 R /ToUnicode 10 0 R >>"],
       [7, "<< /Type /FontDescriptor /FontName /Repro /FontFile2 11 0 R >>"],
@@ -694,6 +701,52 @@ describe("scan_pdf_document tool", () => {
         assert.ok(!text.includes(`${rule}:`), `Unexpected ${rule} finding: ${text}`);
       }
       assert.match(text, /Tagged: Yes \| Language: en/);
+    } finally {
+      await rm(file, { force: true });
+    }
+  });
+
+  it("does not take a bookmark title for the document title", async () => {
+    const file = join(process.cwd(), ".tmp-bookmark-title.pdf");
+    await writeFile(file, compressedTaggedPdf({ infoTitle: null, bookmark: "Bookmark" }));
+    try {
+      const scan = (await callTool("scan_pdf_document", { filePath: file })).content[0].text;
+      assert.ok(scan.includes("pdf-title:"), `Expected pdf-title finding: ${scan}`);
+      const metadata = (await callTool("extract_document_metadata", { filePath: file })).content[0].text;
+      assert.match(metadata, /Title: NOT SET/);
+      assert.match(metadata, /Title: FAIL/);
+    } finally {
+      await rm(file, { force: true });
+    }
+  });
+
+  it("reads the title from the Info dictionary, not from a bookmark before it", async () => {
+    const file = join(process.cwd(), ".tmp-info-and-bookmark-title.pdf");
+    await writeFile(file, compressedTaggedPdf({ bookmark: "Bookmark" }));
+    try {
+      const metadata = (await callTool("extract_document_metadata", { filePath: file })).content[0].text;
+      assert.match(metadata, /Title: Repro \|/);
+      assert.match(metadata, /Title: PASS/);
+    } finally {
+      await rm(file, { force: true });
+    }
+  });
+
+  it("does not take a bookmark title for the document title in an uncompressed PDF", async () => {
+    const file = join(process.cwd(), ".tmp-uncompressed-bookmark-title.pdf");
+    const pdf = Buffer.from(
+      "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>\nendobj\n" +
+      "2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n" +
+      "3 0 obj\n<< /Type /Outlines /First 4 0 R /Last 4 0 R /Count 1 >>\nendobj\n" +
+      "4 0 obj\n<< /Title (Bookmark) /Parent 3 0 R >>\nendobj\n" +
+      "5 0 obj\n<< /Producer (Repro) >>\nendobj\n" +
+      "trailer\n<< /Root 1 0 R /Info 5 0 R >>\n%%EOF\n",
+      "latin1"
+    );
+    await writeFile(file, pdf);
+    try {
+      const scan = (await callTool("scan_pdf_document", { filePath: file })).content[0].text;
+      assert.ok(scan.includes("pdf-title:"), `Expected pdf-title finding: ${scan}`);
     } finally {
       await rm(file, { force: true });
     }
