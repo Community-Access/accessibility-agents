@@ -68,6 +68,68 @@ export function playwrightFailure(err) {
 }
 
 /**
+ * Parse a computed CSS colour ("rgb(1, 2, 3)", "rgba(1, 2, 3, 0.5)",
+ * "rgb(1 2 3 / 50%)" or "transparent") into { r, g, b, a }, or null for a
+ * form the scan cannot read, such as oklch().
+ */
+export function parseCssColor(str) {
+  if (String(str).trim() === "transparent") return { r: 0, g: 0, b: 0, a: 0 };
+  const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/.exec(String(str).trim());
+  if (!m) return null;
+  const a = m[4] === undefined ? 1 : Number(m[4]) / (m[5] ? 100 : 1);
+  return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
+}
+
+/** Paint a colour with alpha over an opaque one. */
+function composite(top, below) {
+  const mix = (t, b) => t * top.a + b * (1 - top.a);
+  return { r: mix(top.r, below.r), g: mix(top.g, below.g), b: mix(top.b, below.b), a: 1 };
+}
+
+const CANVAS = { r: 255, g: 255, b: 255, a: 1 };
+
+/**
+ * The colour text is drawn on. `layers` are the computed backgrounds of the
+ * element and then each ancestor, innermost first, as { color, image }.
+ * Transparent and partly transparent layers let the ones below show through,
+ * so walk out to the first opaque colour (or the white canvas) and paint the
+ * layers back over it. A background image or gradient on the way cannot be
+ * read from styles, so the result is { unverified } rather than a guess.
+ */
+export function effectiveBackground(layers) {
+  const seen = [];
+  let base = CANVAS;
+  for (const layer of layers) {
+    if (layer.image && layer.image !== "none") return { unverified: "background image or gradient" };
+    const color = parseCssColor(layer.color);
+    if (!color) return { unverified: `unreadable background colour ${layer.color}` };
+    if (color.a >= 1) {
+      base = color;
+      break;
+    }
+    seen.push(color);
+  }
+  return { color: seen.reduceRight((below, top) => composite(top, below), base) };
+}
+
+function luminance({ r, g, b }) {
+  const [R, G, B] = [r, g, b].map((c) => {
+    c = c / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * R + 0.7152 * G + 0.0722 * B;
+}
+
+/** WCAG contrast ratio of a foreground (alpha allowed) over an opaque background. */
+export function contrastRatio(fg, bg) {
+  const l1 = luminance(composite(fg, bg));
+  const l2 = luminance(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+const cssRgb = ({ r, g, b }) => `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
+
+/**
  * Validate a URL. Only allows http: and https: schemes.
  * Does not restrict private/internal IPs -- the server should be
  * bound to localhost (default) to limit SSRF exposure.
@@ -343,58 +405,72 @@ export function registerPlaywrightTools(server) {
           const page = await browser.newPage();
           await page.goto(safeUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
 
-          const elements = await page.evaluate(() => {
-            function getLuminance(r, g, b) {
-              const srgb = [r, g, b].map(c => {
-                c = c / 255;
-                return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-              });
-              return 0.2126 * srgb[0] + 0.7152 * srgb[1] + 0.0722 * srgb[2];
-            }
-            function parseColor(str) {
-              const m = str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-              return m ? [+m[1], +m[2], +m[3]] : null;
-            }
-            const results = [];
+          const samples = await page.evaluate(() => {
             const textEls = document.querySelectorAll("p, span, a, button, label, li, td, th, h1, h2, h3, h4, h5, h6, input, textarea, select");
-            for (const el of Array.from(textEls).slice(0, 100)) {
+            return Array.from(textEls).slice(0, 100).map((el) => {
               const style = getComputedStyle(el);
-              const fg = parseColor(style.color);
-              const bg = parseColor(style.backgroundColor);
-              if (!fg || !bg) continue;
-              const l1 = getLuminance(...fg);
-              const l2 = getLuminance(...bg);
-              const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-              const fontSize = parseFloat(style.fontSize);
-              const fontWeight = parseInt(style.fontWeight) || 400;
-              const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
-              const required = isLarge ? 3.0 : 4.5;
-              if (ratio < required) {
-                results.push({
-                  tag: el.tagName.toLowerCase(),
-                  text: (el.textContent || "").trim().slice(0, 40),
-                  fgColor: style.color,
-                  bgColor: style.backgroundColor,
-                  ratio: Math.round(ratio * 100) / 100,
-                  required,
-                  isLarge,
-                  selector: el.tagName + (el.id ? `#${el.id}` : "") + (el.className ? `.${el.className.split(" ")[0]}` : ""),
-                });
+              const layers = [];
+              for (let node = el; node; node = node.parentElement) {
+                const s = getComputedStyle(node);
+                layers.push({ color: s.backgroundColor, image: s.backgroundImage });
               }
-            }
-            return results;
+              return {
+                tag: el.tagName.toLowerCase(),
+                text: (el.textContent || "").trim().slice(0, 40),
+                color: style.color,
+                layers,
+                fontSize: parseFloat(style.fontSize),
+                fontWeight: parseInt(style.fontWeight) || 400,
+                selector: el.tagName + (el.id ? `#${el.id}` : "") + (el.className ? `.${el.className.split(" ")[0]}` : ""),
+              };
+            });
           });
 
-          if (elements.length === 0) {
-            return findingsResult(
-              `Contrast scan: ${safeUrl}\n\nNo contrast failures detected in sampled elements.`,
-              [safeUrl],
-              [],
-              { passed: ["contrast"], notes: ["Sampled up to 100 text elements with resolvable colours."] },
+          const elements = [];
+          const unverified = [];
+          for (const s of samples) {
+            const fg = parseCssColor(s.color);
+            const bg = effectiveBackground(s.layers);
+            if (!fg) {
+              unverified.push({ ...s, reason: `unreadable text colour ${s.color}` });
+              continue;
+            }
+            if (bg.unverified) {
+              unverified.push({ ...s, reason: bg.unverified });
+              continue;
+            }
+            const ratio = contrastRatio(fg, bg.color);
+            const isLarge = s.fontSize >= 24 || (s.fontSize >= 18.66 && s.fontWeight >= 700);
+            const required = isLarge ? 3.0 : 4.5;
+            if (ratio < required) {
+              elements.push({
+                ...s,
+                fgColor: s.color,
+                bgColor: cssRgb(bg.color),
+                ratio: Math.round(ratio * 100) / 100,
+                required,
+                isLarge,
+              });
+            }
+          }
+          const notes = [`Sampled ${samples.length} text elements; backgrounds are read through transparent layers to the nearest opaque ancestor or the white page.`];
+          if (unverified.length) {
+            notes.push(
+              `Contrast not computed for ${unverified.length} text element${unverified.length === 1 ? "" : "s"}; check by hand: ` +
+                unverified.map((u) => `${u.selector} (${u.reason})`).join(", ") + ".",
             );
           }
 
-          const lines = [`Contrast scan: ${safeUrl}`, `Failures: ${elements.length}`, ""];
+          if (elements.length === 0) {
+            return findingsResult(
+              `Contrast scan: ${safeUrl}\n\nNo contrast failures detected in sampled elements.\n${notes.join("\n")}`,
+              [safeUrl],
+              [],
+              { passed: unverified.length ? undefined : ["contrast"], notes },
+            );
+          }
+
+          const lines = [`Contrast scan: ${safeUrl}`, `Failures: ${elements.length}`, ...notes, ""];
           for (const e of elements) {
             lines.push(`[FAIL] <${e.tag}> "${e.text}" - ${e.ratio}:1 (need ${e.required}:1${e.isLarge ? ", large text" : ""})`);
             lines.push(`  Color: ${e.fgColor} on ${e.bgColor}`);
@@ -410,7 +486,7 @@ export function registerPlaywrightTools(server) {
             fix: `Adjust the colours so the ratio reaches at least ${e.required}:1.`,
             evidence: `${e.fgColor} on ${e.bgColor}`,
           }));
-          return findingsResult(lines.join("\n"), [safeUrl], structured);
+          return findingsResult(lines.join("\n"), [safeUrl], structured, { notes });
         } finally {
           await browser.close();
         }
