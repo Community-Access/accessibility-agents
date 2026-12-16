@@ -50,7 +50,7 @@ import { realpathSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join, dirname, extname, basename, resolve, sep } from "node:path";
-import { inflateRawSync } from "node:zlib";
+import { inflateRawSync, inflateSync } from "node:zlib";
 
 import { registerPlaywrightTools } from "./tools/playwright-tools.js";
 import { registerVeraPdfTools, registerVeraPdfInstallerTools } from "./tools/verapdf-tools.js";
@@ -406,8 +406,90 @@ function xmlHas(xml, tag) {
 // PDF parsing helpers
 // ---------------------------------------------------------------------------
 
+// Most PDF writers compress their objects: the catalog, the structure tree
+// and the Info dictionary can sit inside a compressed object stream
+// (/Type /ObjStm), and page content streams are FlateDecode-compressed too.
+// The checks below search for plain markers, so inflate those streams and
+// search their contents along with the raw bytes. Images, embedded fonts,
+// cross-reference streams and other binary streams are left alone: they
+// never hold these markers, and their bytes could match by accident.
+const MAX_PDF_INFLATED_BYTES = 50 * 1024 * 1024;
+
+function pdfSearchText(buf) {
+  const raw = buf.toString("latin1");
+  const parts = [raw];
+  let budget = MAX_PDF_INFLATED_BYTES;
+  const streamRe = />>\s*stream(?:\r\n|\n|\r)/g;
+  let m;
+  while ((m = streamRe.exec(raw)) !== null && budget > 0) {
+    const dataStart = m.index + m[0].length;
+    const end = raw.indexOf("endstream", dataStart);
+    if (end === -1) break;
+    streamRe.lastIndex = end;
+    const objStart = raw.lastIndexOf(" obj", m.index);
+    const dict = raw.slice(Math.max(objStart, m.index - 4096, 0), m.index + 2);
+    if (!/\/FlateDecode\b/.test(dict)) continue;
+    const isObjStm = /\/Type\s*\/ObjStm\b/.test(dict);
+    const isForm = /\/Subtype\s*\/Form\b/.test(dict);
+    const isOther = /\/(?:Type|Subtype)\s*\//.test(dict) || /\/Length[123]\b/.test(dict);
+    if (!isObjStm && !isForm && isOther) continue;
+    try {
+      const out = inflateSync(buf.subarray(dataStart, end), { maxOutputLength: budget });
+      budget -= out.length;
+      parts.push(out.toString("latin1"));
+    } catch {
+      // Not valid Flate data (encrypted, damaged, or another filter first).
+    }
+  }
+  return parts.join("\n");
+}
+
+// The document information dictionary: the object that the trailer's /Info
+// entry points to (the last trailer wins, as in an incremental update), read
+// from the file or from a compressed object stream. Only its /Title is the
+// document title; a /Title anywhere else may be a bookmark (outline item).
+function pdfInfoDictText(buf) {
+  const raw = buf.toString("latin1");
+  let ref = null;
+  const infoRe = /\/Info\s+(\d+)\s+(\d+)\s+R\b/g;
+  for (let m = infoRe.exec(raw); m !== null; m = infoRe.exec(raw)) ref = m;
+  if (ref === null) return "";
+  const num = Number(ref[1]);
+  const objRe = new RegExp(`(?:^|[^0-9])${num}\\s+${ref[2]}\\s+obj\\b([\\s\\S]*?)\\bendobj`, "g");
+  let found = null;
+  for (let m = objRe.exec(raw); m !== null; m = objRe.exec(raw)) found = m[1];
+  if (found !== null) return found;
+  const streamRe = />>\s*stream(?:\r\n|\n|\r)/g;
+  let m;
+  while ((m = streamRe.exec(raw)) !== null) {
+    const dataStart = m.index + m[0].length;
+    const end = raw.indexOf("endstream", dataStart);
+    if (end === -1) break;
+    streamRe.lastIndex = end;
+    const objStart = raw.lastIndexOf(" obj", m.index);
+    const dict = raw.slice(Math.max(objStart, m.index - 4096, 0), m.index + 2);
+    if (!/\/Type\s*\/ObjStm\b/.test(dict) || !/\/FlateDecode\b/.test(dict)) continue;
+    const first = Number((dict.match(/\/First\s+(\d+)/) || [])[1]);
+    const count = Number((dict.match(/\/N\s+(\d+)/) || [])[1]);
+    if (!Number.isInteger(first) || !Number.isInteger(count)) continue;
+    let data;
+    try {
+      data = inflateSync(buf.subarray(dataStart, end), { maxOutputLength: MAX_PDF_INFLATED_BYTES }).toString("latin1");
+    } catch {
+      continue;
+    }
+    const header = data.slice(0, first).trim().split(/\s+/).map(Number);
+    for (let i = 0; i < count && 2 * i + 1 < header.length; i++) {
+      if (header[2 * i] !== num) continue;
+      const stop = 2 * i + 3 < header.length ? first + header[2 * i + 3] : data.length;
+      found = data.slice(first + header[2 * i + 1], stop);
+    }
+  }
+  return found ?? "";
+}
+
 function parsePdfBasics(buf) {
-  const text = buf.toString("latin1");
+  const text = pdfSearchText(buf);
   const info = {
     isTagged: false,
     hasStructureTree: false,
@@ -429,7 +511,7 @@ function parsePdfBasics(buf) {
   info.hasBookmarks = /\/Outlines\s/.test(text);
   info.isEncrypted = /\/Encrypt\s/.test(text);
 
-  const titleMatch = text.match(/\/Title\s*\(([^)]*)\)/);
+  const titleMatch = pdfInfoDictText(buf).match(/\/Title\s*\(([^)]*)\)/);
   if (titleMatch && titleMatch[1].trim()) {
     info.hasTitle = true;
     info.title = titleMatch[1].trim();
